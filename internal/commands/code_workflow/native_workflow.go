@@ -503,15 +503,15 @@ func getFilesForPath(invocationCtx workflow.InvocationContext, path string) (<-c
 }
 
 // getIgnoreFiles returns the ignore files that the file filter reads exclusion rules from.
-// The .snyk file is included unless the organization disables .snyk file exclusions.
-// Missing or unexpected SAST settings keep the default, which includes .snyk.
+// The .dcignore and .snyk files are included unless the organization disables file exclusions.
+// Missing or unexpected SAST settings keep the default, which includes both files.
 // The .snyk file itself is still uploaded when present, because the analysis reads
 // other settings, such as custom rules, from it.
 func getIgnoreFiles(config configuration.Configuration) []string {
-	ignoreFiles := []string{".gitignore", ".dcignore"}
+	ignoreFiles := []string{".gitignore"}
 	settings, ok := config.Get(ConfigurationSastSettings).(*sast_contract.SastResponse)
 	if !ok || settings.IsDotSnykFileExcludesEnabled() {
-		ignoreFiles = append(ignoreFiles, ".snyk")
+		ignoreFiles = append(ignoreFiles, ".dcignore", ".snyk")
 	}
 	return ignoreFiles
 }

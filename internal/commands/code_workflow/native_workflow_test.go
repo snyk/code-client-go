@@ -673,17 +673,17 @@ func Test_filterSummaryBySeverity(t *testing.T) {
 func Test_getFilesForPath_dotSnykFileExcludes(t *testing.T) {
 	enabled, disabled := true, false
 	tests := []struct {
-		name             string
-		settings         any
-		setSettings      bool
-		expectDotSnykHit bool
+		name               string
+		settings           any
+		setSettings        bool
+		expectFileExcludes bool
 	}{
-		{name: "settings absent", setSettings: false, expectDotSnykHit: true},
-		{name: "settings nil pointer", settings: (*sast_contract.SastResponse)(nil), setSettings: true, expectDotSnykHit: true},
-		{name: "settings wrong type", settings: "unexpected", setSettings: true, expectDotSnykHit: true},
-		{name: "field nil", settings: &sast_contract.SastResponse{SastEnabled: true}, setSettings: true, expectDotSnykHit: true},
-		{name: "field true", settings: &sast_contract.SastResponse{SastEnabled: true, DotSnykFileExcludesEnabled: &enabled}, setSettings: true, expectDotSnykHit: true},
-		{name: "field false", settings: &sast_contract.SastResponse{SastEnabled: true, DotSnykFileExcludesEnabled: &disabled}, setSettings: true, expectDotSnykHit: false},
+		{name: "settings absent", setSettings: false, expectFileExcludes: true},
+		{name: "settings nil pointer", settings: (*sast_contract.SastResponse)(nil), setSettings: true, expectFileExcludes: true},
+		{name: "settings wrong type", settings: "unexpected", setSettings: true, expectFileExcludes: true},
+		{name: "field nil", settings: &sast_contract.SastResponse{SastEnabled: true}, setSettings: true, expectFileExcludes: true},
+		{name: "field true", settings: &sast_contract.SastResponse{SastEnabled: true, DotSnykFileExcludesEnabled: &enabled}, setSettings: true, expectFileExcludes: true},
+		{name: "field false", settings: &sast_contract.SastResponse{SastEnabled: true, DotSnykFileExcludesEnabled: &disabled}, setSettings: true, expectFileExcludes: false},
 	}
 
 	for _, tt := range tests {
@@ -717,11 +717,12 @@ func Test_getFilesForPath_dotSnykFileExcludes(t *testing.T) {
 			assert.Contains(t, found, "app.js")
 			assert.Contains(t, found, ".snyk", ".snyk must stay in the upload set")
 			assert.NotContains(t, found, "git_ignored.js")
-			assert.NotContains(t, found, "dc_ignored.js")
-			if tt.expectDotSnykHit {
+			if tt.expectFileExcludes {
 				assert.NotContains(t, found, "snyk_excluded.js")
+				assert.NotContains(t, found, "dc_ignored.js")
 			} else {
 				assert.Contains(t, found, "snyk_excluded.js")
+				assert.Contains(t, found, "dc_ignored.js")
 			}
 		})
 	}
