@@ -493,7 +493,7 @@ func determineAnalyzeInput(invocationCtx workflow.InvocationContext, path string
 func getFilesForPath(invocationCtx workflow.InvocationContext, path string) (<-chan string, error) {
 	maxThreads := invocationCtx.GetConfiguration().GetInt(configuration.MAX_THREADS)
 	filter := invocationCtx.GetFileFilter(path, utils.WithThreadNumber(maxThreads))
-	rules, err := filter.GetRules(getIgnoreFiles(invocationCtx.GetConfiguration()))
+	rules, err := filter.GetRules(getExclusionRuleFiles(invocationCtx.GetConfiguration()))
 	if err != nil {
 		return nil, err
 	}
@@ -502,18 +502,18 @@ func getFilesForPath(invocationCtx workflow.InvocationContext, path string) (<-c
 	return results, nil
 }
 
-// getIgnoreFiles returns the ignore files that the file filter reads exclusion rules from.
-// The .dcignore and .snyk files are included unless the organization disables file exclusions.
-// Missing or unexpected SAST settings keep the default, which includes both files.
-// The .snyk file itself is still uploaded when present, because the analysis reads
-// other settings, such as custom rules, from it.
-func getIgnoreFiles(config configuration.Configuration) []string {
-	ignoreFiles := []string{".gitignore"}
+// getExclusionRuleFiles returns the filenames that the file filter parses exclusion rules from.
+// Rules from .dcignore and .snyk (exclude.code / exclude.global) are loaded unless the
+// organization disables file exclusions. Missing or unexpected SAST settings keep the default,
+// which loads both. The .snyk file itself is still uploaded when present, because the analysis
+// reads other settings, such as custom rules, from it.
+func getExclusionRuleFiles(config configuration.Configuration) []string {
+	ruleFiles := []string{".gitignore"}
 	settings, ok := config.Get(ConfigurationSastSettings).(*sast_contract.SastResponse)
 	if !ok || settings.IsDotSnykFileExcludesEnabled() {
-		ignoreFiles = append(ignoreFiles, ".dcignore", ".snyk")
+		ruleFiles = append(ruleFiles, ".dcignore", ".snyk")
 	}
-	return ignoreFiles
+	return ruleFiles
 }
 
 // Create new Workflow data out of the given object and content type
