@@ -18,6 +18,7 @@ import (
 	"github.com/snyk/code-client-go/bundle"
 	codeclienthttp "github.com/snyk/code-client-go/http"
 	"github.com/snyk/code-client-go/observability"
+	"github.com/snyk/code-client-go/pkg/code/sast_contract"
 	"github.com/snyk/code-client-go/sarif"
 	"github.com/snyk/code-client-go/scan"
 	"github.com/snyk/error-catalog-golang-public/code"
@@ -492,13 +493,27 @@ func determineAnalyzeInput(invocationCtx workflow.InvocationContext, path string
 func getFilesForPath(invocationCtx workflow.InvocationContext, path string) (<-chan string, error) {
 	maxThreads := invocationCtx.GetConfiguration().GetInt(configuration.MAX_THREADS)
 	filter := invocationCtx.GetFileFilter(path, utils.WithThreadNumber(maxThreads))
-	rules, err := filter.GetRules([]string{".gitignore", ".dcignore", ".snyk"})
+	rules, err := filter.GetRules(getExclusionRuleFiles(invocationCtx.GetConfiguration()))
 	if err != nil {
 		return nil, err
 	}
 
 	results := filter.GetFilteredFiles(filter.GetAllFiles(), rules)
 	return results, nil
+}
+
+// getExclusionRuleFiles returns the filenames that the file filter parses exclusion rules from.
+// Rules from .dcignore and .snyk (exclude.code / exclude.global) are loaded unless the
+// organization disables file exclusions. Missing or unexpected SAST settings keep the default,
+// which loads both. The .snyk file itself is still uploaded when present, because the analysis
+// reads other settings, such as custom rules, from it.
+func getExclusionRuleFiles(config configuration.Configuration) []string {
+	ruleFiles := []string{".gitignore"}
+	settings, ok := config.Get(ConfigurationSastSettings).(*sast_contract.SastResponse)
+	if !ok || settings.IsDotSnykFileExcludesEnabled() {
+		ruleFiles = append(ruleFiles, ".dcignore", ".snyk")
+	}
+	return ruleFiles
 }
 
 // Create new Workflow data out of the given object and content type
