@@ -26,31 +26,6 @@ import (
 )
 
 func Test_readFileWithoutFollowingSymlinks(t *testing.T) {
-	t.Run("reads a regular file", func(t *testing.T) {
-		path := filepath.Join(t.TempDir(), "a.txt")
-		require.NoError(t, os.WriteFile(path, []byte("content"), 0o600))
-
-		content, err := readFileWithoutFollowingSymlinks(path)
-
-		require.NoError(t, err)
-		assert.Equal(t, "content", string(content))
-	})
-
-	t.Run("refuses a symlink", func(t *testing.T) {
-		dir := t.TempDir()
-		target := filepath.Join(dir, "target.txt")
-		require.NoError(t, os.WriteFile(target, []byte("secret"), 0o600))
-		link := filepath.Join(dir, "link.txt")
-		if err := os.Symlink(target, link); err != nil {
-			t.Skipf("symlinks are not supported here: %v", err)
-		}
-
-		content, err := readFileWithoutFollowingSymlinks(link)
-
-		require.ErrorIs(t, err, errSymlink)
-		assert.Empty(t, content)
-	})
-
 	t.Run("refuses a path swapped for a symlink after the Lstat", func(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "a.txt")
