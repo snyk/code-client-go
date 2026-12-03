@@ -669,3 +669,61 @@ func Test_filterSummaryBySeverity(t *testing.T) {
 		assert.NotPanics(t, func() { filterSummaryBySeverity(nil, "high") })
 	})
 }
+
+func Test_getFilesForPath_dotSnykFileExcludes(t *testing.T) {
+	enabled, disabled := true, false
+	tests := []struct {
+		name               string
+		settings           any
+		setSettings        bool
+		expectFileExcludes bool
+	}{
+		{name: "settings absent", setSettings: false, expectFileExcludes: true},
+		{name: "settings nil pointer", settings: (*sast_contract.SastResponse)(nil), setSettings: true, expectFileExcludes: true},
+		{name: "settings wrong type", settings: "unexpected", setSettings: true, expectFileExcludes: true},
+		{name: "field nil", settings: &sast_contract.SastResponse{SastEnabled: true}, setSettings: true, expectFileExcludes: true},
+		{name: "field true", settings: &sast_contract.SastResponse{SastEnabled: true, DotSnykFileExcludesEnabled: &enabled}, setSettings: true, expectFileExcludes: true},
+		{name: "field false", settings: &sast_contract.SastResponse{SastEnabled: true, DotSnykFileExcludesEnabled: &disabled}, setSettings: true, expectFileExcludes: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logger := zerolog.Nop()
+			config := configuration.NewWithOpts()
+			config.Set(configuration.MAX_THREADS, 1)
+			if tt.setSettings {
+				config.Set(ConfigurationSastSettings, tt.settings)
+			}
+
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "app.js"))
+			writeFile(t, filepath.Join(dir, "snyk_excluded.js"))
+			writeFile(t, filepath.Join(dir, "git_ignored.js"))
+			writeFile(t, filepath.Join(dir, "dc_ignored.js"))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("git_ignored.js\n"), 0644))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ".dcignore"), []byte("dc_ignored.js\n"), 0644))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ".snyk"), []byte("exclude:\n  global:\n    - snyk_excluded.js\n"), 0644))
+
+			ictx := testInvocationContext(t, config, &logger, nil, ui.DefaultUi(), analytics.New())
+
+			files, err := getFilesForPath(ictx, dir)
+			require.NoError(t, err)
+
+			var found []string
+			for f := range files {
+				found = append(found, filepath.Base(f))
+			}
+
+			assert.Contains(t, found, "app.js")
+			assert.Contains(t, found, ".snyk", ".snyk must stay in the upload set")
+			assert.NotContains(t, found, "git_ignored.js")
+			if tt.expectFileExcludes {
+				assert.NotContains(t, found, "snyk_excluded.js")
+				assert.NotContains(t, found, "dc_ignored.js")
+			} else {
+				assert.Contains(t, found, "snyk_excluded.js")
+				assert.Contains(t, found, "dc_ignored.js")
+			}
+		})
+	}
+}
