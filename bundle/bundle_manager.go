@@ -228,6 +228,7 @@ func (b *bundleManager) Upload(
 
 		// Files removed from their batch stay missing on the backend, so without progress the loop would not end.
 		if !uploaded {
+			b.logger.Warn().Int("missingFiles", len(bundle.GetMissingFiles())).Msg("No missing file could be uploaded")
 			return bundle, nil
 		}
 	}

@@ -531,7 +531,7 @@ func Test_Upload(t *testing.T) {
 				for path, file := range files {
 					uploaded[path] = file
 				}
-				return "newBundleHash", []string{}, nil
+				return "newBundleHash", []string{"link.java"}, nil
 			}).Times(1)
 		mockInstrumentor := mocks.NewMockInstrumentor(ctrl)
 		mockInstrumentor.EXPECT().StartSpan(gomock.Any(), gomock.Any()).Return(mockSpan).AnyTimes()
