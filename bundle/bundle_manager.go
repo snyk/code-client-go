@@ -18,6 +18,8 @@ package bundle
 
 import (
 	"context"
+	"errors"
+	"io"
 	"os"
 
 	"github.com/rs/zerolog"
@@ -207,22 +209,71 @@ func (b *bundleManager) Upload(
 			return bundle, nil
 		}
 
+		uploaded := false
 		for _, batch := range batches {
 			if err := ctx.Err(); err != nil {
 				return bundle, err
 			}
 			b.enrichBatchWithFileContent(batch, bundle.GetRootPath())
+			if !batch.hasContent() {
+				continue
+			}
+			uploaded = true
 			err := bundle.UploadBatch(s.Context(), requestId, batch)
 			if err != nil {
 				return bundle, err
 			}
 			batch.documents = make(map[string]deepcode.BundleFile)
 		}
+
+		// Files removed from their batch stay missing on the backend, so without progress the loop would not end.
+		if !uploaded {
+			return bundle, nil
+		}
 	}
 
 	// bundle doesn't need file map anymore since they are already grouped and uploaded
 	bundle.ClearFiles()
 	return bundle, nil
+}
+
+var (
+	errSymlink     = errors.New("file is a symbolic link")
+	errFileChanged = errors.New("file changed while it was opened")
+)
+
+// readFileWithoutFollowingSymlinks opens the file and compares it with the earlier Lstat result, as the
+// go-application-framework fileupload client does, because a path swapped for a symlink between Lstat and open
+// would otherwise be read through. That implementation is not exported, hence the local copy.
+// Upload accepts a caller-supplied file map, so paths have not necessarily passed the supported files filter.
+func readFileWithoutFollowingSymlinks(path string) ([]byte, error) {
+	current, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if current.Mode()&os.ModeSymlink != 0 {
+		return nil, errSymlink
+	}
+
+	return readSameFile(path, current)
+}
+
+func readSameFile(path string, expected os.FileInfo) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	opened, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(expected, opened) {
+		return nil, errFileChanged
+	}
+
+	return io.ReadAll(file)
 }
 
 func (b *bundleManager) enrichBatchWithFileContent(batch *Batch, rootPath string) {
@@ -232,13 +283,12 @@ func (b *bundleManager) enrichBatchWithFileContent(batch *Batch, rootPath string
 			b.logger.Error().Err(err).Str("file", filePath).Msg("Failed to decode Path")
 			continue
 		}
-		// Upload accepts a caller-supplied file map, so paths are not guaranteed to have passed the supported files filter.
-		if info, statErr := os.Lstat(absPath); statErr == nil && info.Mode()&os.ModeSymlink != 0 {
-			b.logger.Debug().Str("file", filePath).Str("reason", "symbolic link").Msg("Skipping file content")
+		content, err := readFileWithoutFollowingSymlinks(absPath)
+		if errors.Is(err, errSymlink) || errors.Is(err, errFileChanged) {
+			b.logger.Debug().Err(err).Str("file", filePath).Msg("Removing file from batch")
+			delete(batch.documents, filePath)
 			continue
 		}
-
-		content, err := os.ReadFile(absPath)
 		if err != nil {
 			b.logger.Error().Err(err).Str("file", filePath).Msg("Failed to read bundle file")
 			continue

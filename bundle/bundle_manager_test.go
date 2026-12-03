@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/golang/mock/gomock"
 	"github.com/rs/zerolog"
@@ -510,7 +511,7 @@ func Test_Upload(t *testing.T) {
 		assert.NoError(t, err)
 	})
 
-	t.Run("does not read the content of a symlink", func(t *testing.T) {
+	t.Run("does not upload a symlink", func(t *testing.T) {
 		outsideDir := t.TempDir()
 		secretPath, _ := createFileOfSize(t, "secret.java", 10, outsideDir)
 		linkPath := filepath.Join(temporaryDir, "link.java")
@@ -552,8 +553,44 @@ func Test_Upload(t *testing.T) {
 			bundleFileMap)
 
 		require.NoError(t, err)
-		assert.Empty(t, uploaded["link.java"].Content, "symlink content must not be read")
+		assert.NotContains(t, uploaded, "link.java")
 		assert.NotEmpty(t, uploaded["regular.java"].Content, "regular file content must still be uploaded")
+	})
+
+	t.Run("ends without an upload when every missing file is a symlink", func(t *testing.T) {
+		outsideDir := t.TempDir()
+		secretPath, secretFile := createTempFileInDir(t, "secret.java", 10, outsideDir)
+		linkPath := filepath.Join(temporaryDir, "onlylink.java")
+		if err := os.Symlink(secretPath, linkPath); err != nil {
+			t.Skipf("symlinks are not supported here: %v", err)
+		}
+
+		ctrl := gomock.NewController(t)
+		mockSpan := mocks.NewMockSpan(ctrl)
+		mockSpan.EXPECT().Context().AnyTimes()
+		mockSnykCodeClient := deepcodeMocks.NewMockDeepcodeClient(ctrl)
+		mockInstrumentor := mocks.NewMockInstrumentor(ctrl)
+		mockInstrumentor.EXPECT().StartSpan(gomock.Any(), gomock.Any()).Return(mockSpan).AnyTimes()
+		mockInstrumentor.EXPECT().Finish(gomock.Any()).AnyTimes()
+		mockTracker := trackerMocks.NewMockTracker(ctrl)
+		mockTracker.EXPECT().Begin(gomock.Any(), gomock.Any()).AnyTimes()
+		mockTracker.EXPECT().End(gomock.Any()).AnyTimes()
+		mockTrackerFactory := trackerMocks.NewMockTrackerFactory(ctrl)
+		mockTrackerFactory.EXPECT().GenerateTracker().Return(mockTracker).AnyTimes()
+
+		linkFile := deepcode.BundleFile{Hash: secretFile.Hash, ContentSize: secretFile.ContentSize}
+		bundleFileMap := map[string]deepcode.BundleFile{"onlylink.java": linkFile}
+		bundleManager := bundle.NewBundleManager(mockSnykCodeClient, newLogger(t), mockInstrumentor, mocks.NewMockErrorReporter(ctrl), mockTrackerFactory, analytics.New())
+
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		_, err := bundleManager.Upload(
+			ctx,
+			"testRequestId",
+			bundle.NewBundle(mockSnykCodeClient, mockInstrumentor, mocks.NewMockErrorReporter(ctrl), &logger, temporaryDir, "bundleHash", bundleFileMap, []string{}, []string{"onlylink.java"}),
+			bundleFileMap)
+
+		require.NoError(t, err)
 	})
 
 	t.Run("when loads of files breaks down in 4MB bundles", func(t *testing.T) {
