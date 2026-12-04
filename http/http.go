@@ -19,6 +19,7 @@ package http
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"time"
@@ -130,20 +131,29 @@ func (s *httpClient) Do(req *http.Request) (*http.Response, error) {
 		if retryCount > 0 && retryErrorCodes[response.StatusCode] {
 			s.logger.Debug().Err(err).Int("attempts left", retryCount).Msg("retrying")
 			retryCount--
-			timer := time.NewTimer(s.retryDelay)
-			select {
-			case <-req.Context().Done():
-				if !timer.Stop() {
-					<-timer.C
-				}
-				return nil, req.Context().Err()
-			case <-timer.C:
+			if waitErr := s.waitBeforeRetry(req.Context()); waitErr != nil {
+				return nil, waitErr
 			}
 			continue
 		}
 
 		// should return
 		return response, err
+	}
+}
+
+// waitBeforeRetry waits for the retry delay, or returns early when ctx is canceled.
+// Uses defer timer.Stop() so a simultaneous cancel+timer race cannot hang on draining
+// the synchronous timer channel (Go 1.23+).
+func (s *httpClient) waitBeforeRetry(ctx context.Context) error {
+	timer := time.NewTimer(s.retryDelay)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
 }
 
