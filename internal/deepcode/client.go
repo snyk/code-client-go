@@ -58,6 +58,9 @@ type DeepcodeClient interface {
 type FiltersResponse struct {
 	ConfigFiles []string `json:"configFiles" pact:"min=1"`
 	Extensions  []string `json:"extensions" pact:"min=1"`
+	// ConfigFileGlobs lists filename globs, such as "tsconfig*.json", that are matched against
+	// the base name of a file. Older servers do not send it.
+	ConfigFileGlobs []string `json:"configFileGlobs,omitempty"`
 }
 
 type ExtendBundleRequest struct {

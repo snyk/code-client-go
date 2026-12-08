@@ -19,6 +19,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -43,6 +44,7 @@ type SupportedFilesFilter struct {
 	analytics            analytics.Analytics
 	supportedExtensions  *xsync.MapOf[string, bool]
 	supportedConfigFiles *xsync.MapOf[string, bool]
+	configFileGlobs      *xsync.MapOf[string, configFileGlob]
 	apiMu                sync.Mutex
 	apiDurationMs        int64
 	apiCallCount         int64
@@ -55,6 +57,7 @@ func NewSupportedFilesFilter(client deepcode.DeepcodeClient, logger *zerolog.Log
 		analytics:            analyticsClient,
 		supportedExtensions:  xsync.NewMapOf[bool](),
 		supportedConfigFiles: xsync.NewMapOf[bool](),
+		configFileGlobs:      xsync.NewMapOf[configFileGlob](),
 	}
 }
 
@@ -73,7 +76,7 @@ func (s *SupportedFilesFilter) recordFiltersAPICall(elapsed time.Duration) {
 }
 
 func (s *SupportedFilesFilter) isPathSupported(ctx context.Context, path string) (bool, error) {
-	if s.supportedExtensions.Size() == 0 && s.supportedConfigFiles.Size() == 0 {
+	if s.supportedExtensions.Size() == 0 && s.supportedConfigFiles.Size() == 0 && s.configFileGlobs.Size() == 0 {
 		start := time.Now()
 		filters, err := s.client.GetFilters(ctx)
 		s.recordFiltersAPICall(time.Since(start))
@@ -93,6 +96,14 @@ func (s *SupportedFilesFilter) isPathSupported(ctx context.Context, path string)
 			}
 			s.supportedConfigFiles.Store(configFile, true)
 		}
+		for _, pattern := range filters.ConfigFileGlobs {
+			glob, ok := parseConfigFileGlob(pattern)
+			if !ok {
+				s.logger.Debug().Str("glob", pattern).Msg("ignoring invalid config file glob")
+				continue
+			}
+			s.configFileGlobs.Store(pattern, glob)
+		}
 	}
 
 	fileExtension := filepath.Ext(path)
@@ -100,7 +111,44 @@ func (s *SupportedFilesFilter) isPathSupported(ctx context.Context, path string)
 	_, isSupportedExtension := s.supportedExtensions.Load(fileExtension)
 	_, isSupportedConfigFile := s.supportedConfigFiles.Load(fileName)
 
-	return isSupportedExtension || isSupportedConfigFile, nil
+	if isSupportedExtension || isSupportedConfigFile {
+		return true, nil
+	}
+
+	matchesGlob := false
+	s.configFileGlobs.Range(func(_ string, glob configFileGlob) bool {
+		matchesGlob = glob.matches(fileName)
+		return !matchesGlob
+	})
+	return matchesGlob, nil
+}
+
+// configFileGlob is a filename glob from the configFileGlobs key of /filters.
+// The contract (deepcode ADR for CA-3689) allows exactly one "*", a non-empty literal prefix
+// before it, and a suffix after it that ends in an extension. The "*" matches any sequence,
+// including an empty one. The match is case-sensitive and uses the base name of the file only.
+type configFileGlob struct {
+	prefix string
+	suffix string
+}
+
+// parseConfigFileGlob returns false when the pattern does not follow the contract.
+func parseConfigFileGlob(pattern string) (configFileGlob, bool) {
+	if strings.ContainsAny(pattern, "/?[") || strings.Count(pattern, "*") != 1 {
+		return configFileGlob{}, false
+	}
+	prefix, suffix, _ := strings.Cut(pattern, "*")
+	// filepath.Ext returns "" or "." when the suffix does not end in an extension.
+	if prefix == "" || len(filepath.Ext(suffix)) < 2 {
+		return configFileGlob{}, false
+	}
+	return configFileGlob{prefix: prefix, suffix: suffix}, true
+}
+
+func (g configFileGlob) matches(fileName string) bool {
+	return len(fileName) >= len(g.prefix)+len(g.suffix) &&
+		strings.HasPrefix(fileName, g.prefix) &&
+		strings.HasSuffix(fileName, g.suffix)
 }
 
 func (s *SupportedFilesFilter) IsFileSupported(ctx context.Context, path string) (bool, error) {

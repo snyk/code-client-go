@@ -17,6 +17,7 @@ package deepcode_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,6 +28,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 
 	confMocks "github.com/snyk/code-client-go/config/mocks"
 	httpmocks "github.com/snyk/code-client-go/http/mocks"
@@ -92,6 +94,22 @@ func TestSnykCodeBackendService_GetFilters(t *testing.T) {
 	assert.Nil(t, err)
 	assert.Equal(t, 1, len(filters.ConfigFiles))
 	assert.Equal(t, 1, len(filters.ConfigFiles))
+}
+
+func TestFiltersResponse_ConfigFileGlobs(t *testing.T) {
+	t.Run("reads configFileGlobs when the server sends it", func(t *testing.T) {
+		var filters deepcode.FiltersResponse
+		err := json.Unmarshal([]byte(`{"configFiles": ["tsconfig.json"], "extensions": [".ts"], "configFileGlobs": ["tsconfig*.json"]}`), &filters)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"tsconfig*.json"}, filters.ConfigFileGlobs)
+	})
+
+	t.Run("leaves configFileGlobs empty for older servers", func(t *testing.T) {
+		var filters deepcode.FiltersResponse
+		err := json.Unmarshal([]byte(`{"configFiles": ["tsconfig.json"], "extensions": [".ts"]}`), &filters)
+		require.NoError(t, err)
+		assert.Empty(t, filters.ConfigFileGlobs)
+	})
 }
 
 func TestSnykCodeBackendService_GetFilters_Failure(t *testing.T) {

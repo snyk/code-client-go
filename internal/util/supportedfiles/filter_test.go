@@ -99,6 +99,94 @@ func Test_IsFileSupported_ConfigFiles(t *testing.T) {
 	})
 }
 
+func Test_IsFileSupported_ConfigFileGlobs(t *testing.T) {
+	newFilter := func(t *testing.T, configFiles, globs []string) *supportedfiles.SupportedFilesFilter {
+		t.Helper()
+		ctrl := gomock.NewController(t)
+		mockSnykCodeClient := deepcodeMocks.NewMockDeepcodeClient(ctrl)
+		mockSnykCodeClient.EXPECT().GetFilters(gomock.Any()).Return(deepcode.FiltersResponse{
+			ConfigFiles:     configFiles,
+			Extensions:      []string{".ts"},
+			ConfigFileGlobs: globs,
+		}, nil)
+		return supportedfiles.NewSupportedFilesFilter(mockSnykCodeClient, newLogger(t), analytics.New())
+	}
+	isSupported := func(t *testing.T, filter *supportedfiles.SupportedFilesFilter, path string) bool {
+		t.Helper()
+		supported, err := filter.IsFileSupported(t.Context(), path)
+		require.NoError(t, err)
+		return supported
+	}
+
+	t.Run("should keep exact config file names", func(t *testing.T) {
+		filter := newFilter(t, []string{"tsconfig.json"}, []string{"tsconfig*.json"})
+		assert.True(t, isSupported(t, filter, createFile(t, t.TempDir(), "tsconfig.json")))
+	})
+
+	t.Run("should keep files whose base name matches a glob", func(t *testing.T) {
+		filter := newFilter(t, []string{"tsconfig.json"}, []string{"tsconfig*.json", "jsconfig*.json"})
+		dir := t.TempDir()
+		assert.True(t, isSupported(t, filter, createFile(t, dir, "tsconfig.base.json")))
+		assert.True(t, isSupported(t, filter, createFile(t, dir, "jsconfig.app.json")))
+	})
+
+	t.Run("should match the base name, not the path", func(t *testing.T) {
+		filter := newFilter(t, nil, []string{"tsconfig*.json"})
+		dir := filepath.Join(t.TempDir(), "src")
+		require.NoError(t, os.MkdirAll(dir, 0700))
+		assert.True(t, isSupported(t, filter, createFile(t, dir, "tsconfig.app.json")))
+
+		tsconfigDir := filepath.Join(t.TempDir(), "tsconfig")
+		require.NoError(t, os.MkdirAll(tsconfigDir, 0700))
+		assert.False(t, isSupported(t, filter, createFile(t, tsconfigDir, "other.json")))
+	})
+
+	t.Run("should drop files that match no glob", func(t *testing.T) {
+		filter := newFilter(t, []string{"tsconfig.json"}, []string{"tsconfig*.json"})
+		dir := t.TempDir()
+		assert.False(t, isSupported(t, filter, createFile(t, dir, "package.json")))
+		assert.False(t, isSupported(t, filter, createFile(t, dir, "my-tsconfig.json")))
+		assert.False(t, isSupported(t, filter, createFile(t, dir, "tsconfig.base.yaml")))
+	})
+
+	t.Run("should match case-sensitively", func(t *testing.T) {
+		filter := newFilter(t, nil, []string{"tsconfig*.json"})
+		assert.False(t, isSupported(t, filter, createFile(t, t.TempDir(), "TSConfig.base.json")))
+	})
+
+	t.Run("should behave as before when the glob list is empty", func(t *testing.T) {
+		for name, globs := range map[string][]string{"nil": nil, "empty": {}} {
+			t.Run(name, func(t *testing.T) {
+				filter := newFilter(t, []string{"tsconfig.json"}, globs)
+				dir := t.TempDir()
+				assert.True(t, isSupported(t, filter, createFile(t, dir, "tsconfig.json")))
+				assert.True(t, isSupported(t, filter, createFile(t, dir, "index.ts")))
+				assert.False(t, isSupported(t, filter, createFile(t, dir, "tsconfig.base.json")))
+			})
+		}
+	})
+
+	t.Run("should ignore invalid globs", func(t *testing.T) {
+		invalid := []string{
+			"",                // empty
+			"*.json",          // no literal prefix
+			"tsconfig*",       // suffix has no extension
+			"tsconfig*.",      // suffix has no extension
+			"ts*config*.json", // more than one "*"
+			"tsconfig.json",   // no "*"
+			"src/tsconfig*.json",
+			"tsconfig?*.json",
+			"tsconfig[a]*.json",
+		}
+		filter := newFilter(t, nil, append(invalid, "jsconfig*.json"))
+		dir := t.TempDir()
+		assert.True(t, isSupported(t, filter, createFile(t, dir, "jsconfig.base.json")))
+		for _, name := range []string{"tsconfig.base.json", "other.json", "tsconfig", "tsconfigx.json"} {
+			assert.False(t, isSupported(t, filter, createFile(t, dir, name)), name)
+		}
+	})
+}
+
 func Test_IsFileSupported_FileSize(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	mockSnykCodeClient := deepcodeMocks.NewMockDeepcodeClient(ctrl)
