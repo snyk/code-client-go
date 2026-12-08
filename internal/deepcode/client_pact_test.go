@@ -184,7 +184,7 @@ func TestPact_DeepcodeClient(t *testing.T) {
 			Headers: matchers.MapMatcher{
 				"Content-Type": matchers.String("application/json"),
 			},
-			Body: matchers.MatchV2(deepcode.FiltersResponse{}),
+			Body: matchers.MatchV2(filtersContract{}),
 		})
 
 		test := func(config consumer.MockServerConfig) error {
@@ -269,7 +269,7 @@ func TestSnykCodeClientPact_LocalCodeEngine(t *testing.T) {
 		Headers: matchers.MapMatcher{
 			"Content-Type": matchers.String("application/json"),
 		},
-		Body: matchers.MatchV2(deepcode.FiltersResponse{}),
+		Body: matchers.MatchV2(filtersContract{}),
 	})
 
 	test := func(config consumer.MockServerConfig) error {
@@ -283,4 +283,12 @@ func TestSnykCodeClientPact_LocalCodeEngine(t *testing.T) {
 	err := pact.ExecuteTest(t, test)
 
 	assert.NoError(t, err)
+}
+
+// filtersContract is the /filters response shape that every server version sends.
+// Pact cannot mark a field as optional, so the optional configFileGlobs key of
+// deepcode.FiltersResponse is left out. This keeps the contract valid for older servers.
+type filtersContract struct {
+	ConfigFiles []string `json:"configFiles" pact:"min=1"`
+	Extensions  []string `json:"extensions" pact:"min=1"`
 }
