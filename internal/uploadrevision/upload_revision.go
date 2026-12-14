@@ -56,7 +56,6 @@ func NewUploadRevision(httpClient *http.Client, cfg fileupload.Config, deepcodeC
 		cfg,
 		fileupload.WithLogger(logger),
 		fileupload.WithPathEncoder(util.EncodePath),
-		fileupload.WithContentTranscoder(toUTF8),
 	)
 	return &uploadRevision{
 		client:               client,
@@ -65,17 +64,6 @@ func NewUploadRevision(httpClient *http.Client, cfg fileupload.Config, deepcodeC
 		analytics:            analyticsClient,
 		trackerFactory:       trackerFactory,
 	}
-}
-
-// toUTF8 converts a file's content to UTF-8. It falls back to the raw content like util.Hash
-// does, so that a file which cannot be converted is still uploaded rather than skipped.
-func toUTF8(content []byte) ([]byte, error) {
-	utf8Content, err := util.ConvertToUTF8(content)
-	if err != nil {
-		return content, nil
-	}
-
-	return utf8Content, nil
 }
 
 func (u *uploadRevision) Upload(ctx context.Context, requestId string, target scan.Target, files <-chan string) (RevisionID, error) {
