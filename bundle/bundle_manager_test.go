@@ -18,10 +18,15 @@ package bundle_test
 
 import (
 	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/golang/mock/gomock"
 	"github.com/rs/zerolog"
@@ -502,6 +507,88 @@ func Test_Upload(t *testing.T) {
 			bundleFileMap)
 		assert.Nil(t, err)
 	})
+
+	t.Run("decodes UTF-16 files to UTF-8 with matching hash on bundle upload", func(t *testing.T) {
+		ctrl := gomock.NewController(t)
+		mockSpan := mocks.NewMockSpan(ctrl)
+		mockSpan.EXPECT().Context().AnyTimes()
+
+		const expectedSource = "class Sqli { String s = \"ação\"; }\n"
+		expectedSum := sha256.Sum256([]byte(expectedSource))
+		expectedHash := hex.EncodeToString(expectedSum[:])
+
+		utf16Dir := t.TempDir()
+		leBOMPath := filepath.Join(utf16Dir, "le_bom.java")
+		beBOMPath := filepath.Join(utf16Dir, "be_bom.java")
+		leNoBOMPath := filepath.Join(utf16Dir, "le_nobom.java")
+
+		require.NoError(t, os.WriteFile(leBOMPath, encodeUTF16Test(expectedSource, false, true), 0o600))
+		require.NoError(t, os.WriteFile(beBOMPath, encodeUTF16Test(expectedSource, true, true), 0o600))
+		require.NoError(t, os.WriteFile(leNoBOMPath, encodeUTF16Test(expectedSource, false, false), 0o600))
+
+		mockSnykCodeClient := deepcodeMocks.NewMockDeepcodeClient(ctrl)
+		mockSnykCodeClient.EXPECT().GetFilters(gomock.Any()).Return(deepcode.FiltersResponse{
+			ConfigFiles: []string{},
+			Extensions:  []string{".java"},
+		}, nil)
+		mockSnykCodeClient.EXPECT().CreateBundle(gomock.Any(), map[string]string{
+			"le_bom.java":   expectedHash,
+			"be_bom.java":   expectedHash,
+			"le_nobom.java": expectedHash,
+		}).Return("bundleHash", []string{"le_bom.java", "be_bom.java", "le_nobom.java"}, nil)
+
+		var uploaded map[string]deepcode.BundleFile
+		mockSnykCodeClient.EXPECT().ExtendBundle(gomock.Any(), "bundleHash", gomock.Any(), []string{}).
+			DoAndReturn(func(_ context.Context, _ string, files map[string]deepcode.BundleFile, _ []string) (string, []string, error) {
+				uploaded = files
+				return "extendedHash", []string{}, nil
+			})
+
+		mockInstrumentor := mocks.NewMockInstrumentor(ctrl)
+		mockInstrumentor.EXPECT().StartSpan(gomock.Any(), gomock.Any()).Return(mockSpan).AnyTimes()
+		mockInstrumentor.EXPECT().Finish(gomock.Any()).AnyTimes()
+		mockErrorReporter := mocks.NewMockErrorReporter(ctrl)
+		mockTracker := trackerMocks.NewMockTracker(ctrl)
+		mockTracker.EXPECT().Begin(gomock.Any(), gomock.Any()).AnyTimes()
+		mockTracker.EXPECT().End(gomock.Any()).AnyTimes()
+		mockTrackerFactory := trackerMocks.NewMockTrackerFactory(ctrl)
+		mockTrackerFactory.EXPECT().GenerateTracker().Return(mockTracker).AnyTimes()
+
+		bm := bundle.NewBundleManager(mockSnykCodeClient, newLogger(t), mockInstrumentor, mockErrorReporter, mockTrackerFactory, analytics.New())
+		created, err := bm.CreateEmpty(t.Context(), utf16Dir, sliceToChannel([]string{leBOMPath, beBOMPath, leNoBOMPath}), map[string]bool{})
+		require.NoError(t, err)
+
+		_, err = bm.Upload(t.Context(), "testRequestId", created, created.GetFiles())
+		require.NoError(t, err)
+
+		require.Len(t, uploaded, 3)
+		for _, name := range []string{"le_bom.java", "be_bom.java", "le_nobom.java"} {
+			assert.Equal(t, expectedSource, uploaded[name].Content)
+			assert.Equal(t, expectedHash, uploaded[name].Hash)
+		}
+	})
+}
+
+func encodeUTF16Test(s string, bigEndian bool, withBOM bool) []byte {
+	codeUnits := utf16.Encode([]rune(s))
+	buf := make([]byte, 0, len(codeUnits)*2+2)
+	if withBOM {
+		if bigEndian {
+			buf = append(buf, 0xfe, 0xff)
+		} else {
+			buf = append(buf, 0xff, 0xfe)
+		}
+	}
+	var b [2]byte
+	for _, u := range codeUnits {
+		if bigEndian {
+			binary.BigEndian.PutUint16(b[:], u)
+		} else {
+			binary.LittleEndian.PutUint16(b[:], u)
+		}
+		buf = append(buf, b[0], b[1])
+	}
+	return buf
 }
 
 func createTempFileInDir(t *testing.T, name string, size int, temporaryDir string) (string, deepcode.BundleFile) {

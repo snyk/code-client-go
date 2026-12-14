@@ -358,14 +358,15 @@ func (s *uploadRevisionSuite) TestUpload_EncodesPaths() {
 	s.Equal("package a", s.uploaded["sub%20dir/a%20b.go"])
 }
 
-func (s *uploadRevisionSuite) TestUpload_TranscodesContent() {
+func (s *uploadRevisionSuite) TestUpload_PreservesRawBytesForNonUTF8() {
 	s.deepcodeClient.EXPECT().GetFilters(gomock.Any()).Return(deepcode.FiltersResponse{
 		ConfigFiles: []string{},
 		Extensions:  []string{".go"},
 	}, nil)
 
 	dir := s.T().TempDir()
-	s.writeFile(dir, "main.go", append([]byte("package main"), 0xff))
+	raw := append([]byte("package main // caf"), 0xe9)
+	s.writeFile(dir, "main.go", raw)
 
 	files := make(chan string, 1)
 	files <- filepath.Join(dir, "main.go")
@@ -375,7 +376,83 @@ func (s *uploadRevisionSuite) TestUpload_TranscodesContent() {
 
 	s.Require().NoError(err)
 	s.Require().Len(s.uploaded, 1)
-	s.Equal("package main�", s.uploaded["main.go"])
+	s.Equal(string(raw), s.uploaded["main.go"])
+}
+
+func (s *uploadRevisionSuite) TestUpload_PreservesRawBytesForUTF16() {
+	s.deepcodeClient.EXPECT().GetFilters(gomock.Any()).Return(deepcode.FiltersResponse{
+		ConfigFiles: []string{},
+		Extensions:  []string{".java"},
+	}, nil)
+
+	dir := s.T().TempDir()
+	utf16LEBOM := []byte{0xff, 0xfe, 'a', 0x00, 'b', 0x00}
+	utf16BEBOM := []byte{0xfe, 0xff, 0x00, 'a', 0x00, 'b'}
+	utf16LENoBOM := []byte{'a', 0x00, 0xe7, 0x00}
+
+	s.writeFile(dir, "le_bom.java", utf16LEBOM)
+	s.writeFile(dir, "be_bom.java", utf16BEBOM)
+	s.writeFile(dir, "le_nobom.java", utf16LENoBOM)
+
+	files := make(chan string, 3)
+	files <- filepath.Join(dir, "le_bom.java")
+	files <- filepath.Join(dir, "be_bom.java")
+	files <- filepath.Join(dir, "le_nobom.java")
+	close(files)
+
+	_, err := s.uploader.Upload(context.Background(), "requestId", scan.RepositoryTarget{LocalFilePath: dir}, files)
+
+	s.Require().NoError(err)
+	s.Require().Len(s.uploaded, 3)
+	s.Equal(string(utf16LEBOM), s.uploaded["le_bom.java"])
+	s.Equal(string(utf16BEBOM), s.uploaded["be_bom.java"])
+	s.Equal(string(utf16LENoBOM), s.uploaded["le_nobom.java"])
+}
+
+func (s *uploadRevisionSuite) TestUpload_UploadsNonUTF8FileUnder1MiBWhoseUTF8ExpansionExceeds1MiB() {
+	s.deepcodeClient.EXPECT().GetFilters(gomock.Any()).Return(deepcode.FiltersResponse{
+		ConfigFiles: []string{},
+		Extensions:  []string{".java"},
+	}, nil)
+
+	dir := s.T().TempDir()
+	// 1,000,000 bytes of Latin-1 0xe7 (< 1 MiB raw). Replacing each byte with U+FFFD would grow it to 3,000,000 bytes.
+	raw := bytes.Repeat([]byte{0xe7}, 1_000_000)
+	s.writeFile(dir, "big_cp1252.java", raw)
+
+	files := make(chan string, 1)
+	files <- filepath.Join(dir, "big_cp1252.java")
+	close(files)
+
+	_, err := s.uploader.Upload(context.Background(), "requestId", scan.RepositoryTarget{LocalFilePath: dir}, files)
+
+	s.Require().NoError(err)
+	s.Require().Len(s.uploaded, 1)
+	s.Len(s.uploaded["big_cp1252.java"], len(raw))
+	s.Equal(string(raw), s.uploaded["big_cp1252.java"])
+}
+
+func (s *uploadRevisionSuite) TestUpload_SkipsFileOver1MiBRawSize() {
+	s.deepcodeClient.EXPECT().GetFilters(gomock.Any()).Return(deepcode.FiltersResponse{
+		ConfigFiles: []string{},
+		Extensions:  []string{".java"},
+	}, nil)
+
+	dir := s.T().TempDir()
+	s.writeFile(dir, "small.java", []byte("class Small {}"))
+	s.writeFile(dir, "too_big.java", bytes.Repeat([]byte{'a'}, 1024*1024+1))
+
+	files := make(chan string, 2)
+	files <- filepath.Join(dir, "small.java")
+	files <- filepath.Join(dir, "too_big.java")
+	close(files)
+
+	_, err := s.uploader.Upload(context.Background(), "requestId", scan.RepositoryTarget{LocalFilePath: dir}, files)
+
+	s.Require().NoError(err)
+	s.Require().Len(s.uploaded, 1)
+	s.Equal("class Small {}", s.uploaded["small.java"])
+	s.NotContains(s.uploaded, "too_big.java")
 }
 
 func (s *uploadRevisionSuite) writeFile(dir, relPath string, content []byte) {
