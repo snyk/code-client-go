@@ -29,6 +29,7 @@ const (
 	ConfigurationSastEnabled   = "internal_sast_enabled"
 	ConfigurationSastSettings  = code_workflow.ConfigurationSastSettings
 	ConfigurationSlceEnabled   = code_workflow.ConfigurationSlceEnabled
+	ConfigurationExcludePaths  = code_workflow.ConfigurationExcludePaths
 	FfNameNativeImplementation = "snykCodeClientNativeImplementation"
 )
 

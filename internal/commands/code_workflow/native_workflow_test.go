@@ -727,3 +727,94 @@ func Test_getFilesForPath_dotSnykFileExcludes(t *testing.T) {
 		})
 	}
 }
+
+func Test_getFilesForPath_excludePaths(t *testing.T) {
+	disabled := false
+	tests := []struct {
+		name     string
+		excludes func(dir string) []string
+		settings any
+		expected []string
+	}{
+		{
+			name:     "no excludes",
+			excludes: func(string) []string { return nil },
+			expected: []string{"app.js", "node_modules/pkg/index.js", "node_modules_extra/b.js", "vendor/lib.go"},
+		},
+		{
+			name:     "absolute folder",
+			excludes: func(dir string) []string { return []string{filepath.Join(dir, "node_modules")} },
+			expected: []string{"app.js", "node_modules_extra/b.js", "vendor/lib.go"},
+		},
+		{
+			name:     "relative folders",
+			excludes: func(string) []string { return []string{"node_modules", "vendor/"} },
+			expected: []string{"app.js", "node_modules_extra/b.js"},
+		},
+		{
+			name:     "single file",
+			excludes: func(string) []string { return []string{"app.js"} },
+			expected: []string{"node_modules/pkg/index.js", "node_modules_extra/b.js", "vendor/lib.go"},
+		},
+		{
+			name:     "applies when the org disables file excludes",
+			excludes: func(string) []string { return []string{"node_modules"} },
+			settings: &sast_contract.SastResponse{SastEnabled: true, DotSnykFileExcludesEnabled: &disabled},
+			expected: []string{"app.js", "node_modules_extra/b.js", "vendor/lib.go"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logger := zerolog.Nop()
+			dir := t.TempDir()
+			for _, f := range []string{"app.js", "node_modules/pkg/index.js", "node_modules_extra/b.js", "vendor/lib.go"} {
+				require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, f)), 0755))
+				writeFile(t, filepath.Join(dir, f))
+			}
+
+			config := configuration.NewWithOpts()
+			config.Set(configuration.MAX_THREADS, 1)
+			config.Set(ConfigurationExcludePaths, tt.excludes(dir))
+			if tt.settings != nil {
+				config.Set(ConfigurationSastSettings, tt.settings)
+			}
+			ictx := testInvocationContext(t, config, &logger, nil, ui.DefaultUi(), analytics.New())
+
+			files, err := getFilesForPath(ictx, dir)
+			require.NoError(t, err)
+
+			var found []string
+			for f := range files {
+				rel, relErr := filepath.Rel(dir, f)
+				require.NoError(t, relErr)
+				found = append(found, filepath.ToSlash(rel))
+			}
+			assert.ElementsMatch(t, tt.expected, found)
+		})
+	}
+}
+
+func Test_getFilesForPath_excludePaths_relativeInputAndBadEntries(t *testing.T) {
+	logger := zerolog.Nop()
+	dir := t.TempDir()
+	for _, f := range []string{"app.js", "node_modules/pkg/index.js"} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(dir, f)), 0755))
+		writeFile(t, filepath.Join(dir, f))
+	}
+	t.Chdir(dir)
+
+	config := configuration.NewWithOpts()
+	config.Set(configuration.MAX_THREADS, 1)
+	config.Set(ConfigurationExcludePaths, []string{filepath.Join(dir, "node_modules"), "", ".", dir})
+	ictx := testInvocationContext(t, config, &logger, nil, ui.DefaultUi(), analytics.New())
+
+	files, err := getFilesForPath(ictx, ".")
+	require.NoError(t, err)
+
+	var found []string
+	for f := range files {
+		found = append(found, filepath.ToSlash(f))
+	}
+	assert.ElementsMatch(t, []string{"app.js"}, found, "an absolute exclude matches a relative input directory, and entries naming the whole input are ignored")
+}

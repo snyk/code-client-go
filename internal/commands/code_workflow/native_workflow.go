@@ -51,6 +51,12 @@ const (
 
 	ConfigurationUploadToFileUploadApi = "internal_upload_to_fua"
 	ConfigurationUseUFM                = "internal_code_use_ufm"
+	// ConfigurationExcludePaths lists files or folders, absolute or relative to the input directory,
+	// to leave out of the upload. It is set by callers, not read from the repository, so it applies
+	// whatever the ignore files and the organization's exclusion setting say. The CLI also reads it
+	// from INTERNAL_CODE_EXCLUDE_PATHS. Only the native implementation applies it, and an excluded
+	// .snyk file still contributes its exclude rules.
+	ConfigurationExcludePaths = "internal_code_exclude_paths"
 
 	MetadataBundleHash = "Snyk-Bundle-Hash"
 
@@ -499,7 +505,57 @@ func getFilesForPath(invocationCtx workflow.InvocationContext, path string) (<-c
 	}
 
 	results := filter.GetFilteredFiles(filter.GetAllFiles(), rules)
-	return results, nil
+	return withoutExcludedPaths(results, path, invocationCtx.GetConfiguration().GetStringSlice(ConfigurationExcludePaths)), nil
+}
+
+// withoutExcludedPaths drops the files at or below any of excludes. It compares absolute paths, not
+// globs, so callers pass plain paths that need no escaping. An empty entry, or one naming root itself,
+// is ignored rather than dropping every file.
+func withoutExcludedPaths(files <-chan string, root string, excludes []string) <-chan string {
+	absRoot := absPath(root)
+	prefixes := make([]string, 0, len(excludes))
+	for _, exclude := range excludes {
+		if exclude == "" {
+			continue
+		}
+		if !filepath.IsAbs(exclude) {
+			exclude = filepath.Join(absRoot, exclude)
+		}
+		if exclude = filepath.Clean(exclude); exclude != absRoot {
+			prefixes = append(prefixes, exclude)
+		}
+	}
+	if len(prefixes) == 0 {
+		return files
+	}
+
+	kept := make(chan string)
+	go func() {
+		defer close(kept)
+		for file := range files {
+			if !isAtOrBelowAny(absPath(file), prefixes) {
+				kept <- file
+			}
+		}
+	}()
+	return kept
+}
+
+// absPath returns path made absolute, or path cleaned when the working directory is unknown.
+func absPath(path string) string {
+	if abs, err := filepath.Abs(path); err == nil {
+		return abs
+	}
+	return filepath.Clean(path)
+}
+
+func isAtOrBelowAny(path string, prefixes []string) bool {
+	for _, prefix := range prefixes {
+		if path == prefix || strings.HasPrefix(path, prefix+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 // getExclusionRuleFiles returns the filenames that the file filter parses exclusion rules from.
