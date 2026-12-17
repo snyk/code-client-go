@@ -51,11 +51,8 @@ const (
 
 	ConfigurationUploadToFileUploadApi = "internal_upload_to_fua"
 	ConfigurationUseUFM                = "internal_code_use_ufm"
-	// ConfigurationExcludePaths lists files or folders, absolute or relative to the input directory,
-	// to leave out of the upload. It is set by callers, not read from the repository, so it applies
-	// whatever the ignore files and the organization's exclusion setting say. The CLI also reads it
-	// from INTERNAL_CODE_EXCLUDE_PATHS. Only the native implementation applies it, and an excluded
-	// .snyk file still contributes its exclude rules.
+	// ConfigurationExcludePaths lists paths to leave out of the upload. Callers set it, so it applies
+	// whatever the repository's ignore files and the org's exclusion setting say. Native implementation only.
 	ConfigurationExcludePaths = "internal_code_exclude_paths"
 
 	MetadataBundleHash = "Snyk-Bundle-Hash"
@@ -508,20 +505,16 @@ func getFilesForPath(invocationCtx workflow.InvocationContext, path string) (<-c
 	return withoutExcludedPaths(results, path, invocationCtx.GetConfiguration().GetStringSlice(ConfigurationExcludePaths)), nil
 }
 
-// withoutExcludedPaths drops the files at or below any of excludes. It compares absolute paths, not
-// globs, so callers pass plain paths that need no escaping. An empty entry, or one naming root itself,
-// is ignored rather than dropping every file.
+// withoutExcludedPaths compares absolute paths, not globs, so callers' paths need no escaping. An entry
+// that would cover root itself is ignored rather than dropping every file.
 func withoutExcludedPaths(files <-chan string, root string, excludes []string) <-chan string {
 	absRoot := absPath(root)
 	prefixes := make([]string, 0, len(excludes))
 	for _, exclude := range excludes {
-		if exclude == "" {
-			continue
-		}
 		if !filepath.IsAbs(exclude) {
 			exclude = filepath.Join(absRoot, exclude)
 		}
-		if exclude = filepath.Clean(exclude); exclude != absRoot {
+		if exclude = filepath.Clean(exclude); !isAtOrBelowAny(absRoot, []string{exclude}) {
 			prefixes = append(prefixes, exclude)
 		}
 	}
@@ -541,7 +534,7 @@ func withoutExcludedPaths(files <-chan string, root string, excludes []string) <
 	return kept
 }
 
-// absPath returns path made absolute, or path cleaned when the working directory is unknown.
+// absPath falls back to the cleaned path when the working directory is unknown.
 func absPath(path string) string {
 	if abs, err := filepath.Abs(path); err == nil {
 		return abs
@@ -551,7 +544,7 @@ func absPath(path string) string {
 
 func isAtOrBelowAny(path string, prefixes []string) bool {
 	for _, prefix := range prefixes {
-		if path == prefix || strings.HasPrefix(path, prefix+string(filepath.Separator)) {
+		if path == prefix || strings.HasPrefix(path, strings.TrimSuffix(prefix, string(filepath.Separator))+string(filepath.Separator)) {
 			return true
 		}
 	}

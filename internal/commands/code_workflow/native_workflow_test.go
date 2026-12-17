@@ -806,7 +806,7 @@ func Test_getFilesForPath_excludePaths_relativeInputAndBadEntries(t *testing.T) 
 
 	config := configuration.NewWithOpts()
 	config.Set(configuration.MAX_THREADS, 1)
-	config.Set(ConfigurationExcludePaths, []string{filepath.Join(dir, "node_modules"), "", ".", dir})
+	config.Set(ConfigurationExcludePaths, []string{filepath.Join(dir, "node_modules"), "", ".", dir, "..", filepath.Dir(dir), string(filepath.Separator)})
 	ictx := testInvocationContext(t, config, &logger, nil, ui.DefaultUi(), analytics.New())
 
 	files, err := getFilesForPath(ictx, ".")
@@ -816,5 +816,5 @@ func Test_getFilesForPath_excludePaths_relativeInputAndBadEntries(t *testing.T) 
 	for f := range files {
 		found = append(found, filepath.ToSlash(f))
 	}
-	assert.ElementsMatch(t, []string{"app.js"}, found, "an absolute exclude matches a relative input directory, and entries naming the whole input are ignored")
+	assert.ElementsMatch(t, []string{"app.js"}, found, "an absolute exclude matches a relative input directory, and entries naming the input or a folder above it are ignored")
 }
